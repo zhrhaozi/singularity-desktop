@@ -119,12 +119,109 @@ private struct SplitMix64 {
     mutating func signed() -> Double { unit() * 2.0 - 1.0 }
 }
 
+/// Verified three-body orbit presets (preset 0 is the original seeded default;
+/// presets 1...5 were searched on GPU and verified for 1 hour in Chipmunk2D).
+enum ThreeBodyPreset: Int, CaseIterable {
+    case nativeDefault = 0
+    case crossLoom = 1
+    case cosmicLotus = 2
+    case silkBraid = 3
+    case starburstSlingshot = 4
+    case figureEight = 5
+
+    var title: String {
+        switch self {
+        case .nativeDefault: return "默认 · 混沌碰撞"
+        case .crossLoom: return "十字星织 · 纯引力"
+        case .cosmicLotus: return "星莲玫瑰 · 纯引力"
+        case .silkBraid: return "双丝缠绕 · 丝滑"
+        case .starburstSlingshot: return "星芒弹弓 · 碰撞"
+        case .figureEight: return "经典 8 字 · 编舞"
+        }
+    }
+
+    var summary: String {
+        switch self {
+        case .nativeDefault: return "原生反向成员与近掠碰撞，保留经典动态节奏。"
+        case .crossLoom: return "纯引力外环包裹内部双体正交穿梭，1 小时零碰撞零撞墙。"
+        case .cosmicLotus: return "纯引力外环内嵌 12 瓣对称玫瑰花结，全程丝滑无碰撞。"
+        case .silkBraid: return "原生力场下的近周期双椭圆丝滑编织，近掠增亮丰富。"
+        case .starburstSlingshot: return "原生力场星芒轨迹，约每 90 秒触发一次清晰碰撞光环。"
+        case .figureEight: return "纯引力经典 ∞ 8 字三体编舞，采用双子步高精度积分。"
+        }
+    }
+
+    static func normalized(_ raw: Int) -> ThreeBodyPreset {
+        ThreeBodyPreset(rawValue: raw) ?? .nativeDefault
+    }
+
+    struct Spec {
+        let gravity, softening, repelRange, repelStrength, containment: Double
+        let states: [(x: Double, y: Double, vx: Double, vy: Double)]
+        let internalSubsteps: Int
+    }
+
+    var spec: Spec? {
+        switch self {
+        case .nativeDefault:
+            return nil
+        case .crossLoom:
+            return Spec(
+                gravity: 0.012, softening: 0.012, repelRange: 0, repelStrength: 0, containment: 0,
+                states: [
+                    (-0.153004343283175, 0, 0, -0.0521875150404765),
+                    (0.0126524328900318, 0, 0, 0.375458321101555),
+                    (0.140351910393144, 0, 0, -0.323270806061078),
+                ],
+                internalSubsteps: 1)
+        case .cosmicLotus:
+            return Spec(
+                gravity: 0.012, softening: 0.012, repelRange: 0, repelStrength: 0, containment: 0,
+                states: [
+                    (-0.172642482241052, 0, 0, -0.082518719976771),
+                    (-0.0120216977457965, 0, 0, 0.318259086489969),
+                    (0.184664179986848, 0, 0, -0.235740366513198),
+                ],
+                internalSubsteps: 1)
+        case .silkBraid:
+            return Spec(
+                gravity: 0.004, softening: 0.02, repelRange: 0.075, repelStrength: 25, containment: 3,
+                states: [
+                    (0.10603005685499, 0.0560279622150841, -0.0497174671975555, 0.091757227015162),
+                    (-0.12982809426542, 0.189906623985993, -0.155129961425201, -0.133475138258221),
+                    (-0.0288393895366387, -0.191988491353857, 0.204124137921633, 0.0146399557888902),
+                ],
+                internalSubsteps: 1)
+        case .starburstSlingshot:
+            return Spec(
+                gravity: 0.004, softening: 0.02, repelRange: 0.075, repelStrength: 25, containment: 3,
+                states: [
+                    (0.235549921097161, -0.0399413091156006, 0.1325649926907, 0.175416165339547),
+                    (-0.0313116043447618, 0.148317672392999, -0.122515652904679, -0.0701671866904895),
+                    (-0.172919165194176, -0.168025488888652, -0.150719335090235, 0.198556068441056),
+                ],
+                internalSubsteps: 1)
+        case .figureEight:
+            return Spec(
+                gravity: 0.0173675062654712, softening: 0.0047259957204521, repelRange: 0, repelStrength: 0,
+                containment: 0,
+                states: [
+                    (-0.236299786022605, 0, 0.093093006625514, 0.144814634002059),
+                    (0.236299786022605, 0, 0.093093006625514, 0.144814634002059),
+                    (0, 0, -0.186186013251028, -0.289629268004118),
+                ],
+                internalSubsteps: 2)
+        }
+    }
+}
+
 /// Drives the deterministic multi-body motion for the desktop pet.
 final class OrbitalSystem {
     // MARK: Public interface
 
     /// The bodies in stable id order.
     private(set) var bodies: [OrbitalBody]
+    private(set) var preset: ThreeBodyPreset = .nativeDefault
     var driftEnabled = true { didSet { bodies = makeBodies() } }
     var collisions: UInt64 { sg_orbit_collisions(physics) }
     var driftOffset: CGPoint {
@@ -134,23 +231,34 @@ final class OrbitalSystem {
     }
 
     /// Creates a system with `count` bodies (2 or 3; anything else clamps to 2).
-    init(count: Int = 2) {
+    init(count: Int = 2, preset: Int = 0) {
         self.bodies = []
-        reset(count: count)
+        reset(count: count, preset: preset)
     }
     deinit { sg_orbit_destroy(physics) }
 
-    /// Rebuilds the system from the fixed seed. Resetting to the same `count`
-    /// always reproduces the identical initial state.
-    func reset(count: Int) {
+    /// Rebuilds the system from the fixed seed or curated three-body preset.
+    func reset(count: Int, preset rawPreset: Int? = nil) {
         let n = OrbitalTuning.supported(count)
+        let selected = n == 3 ? ThreeBodyPreset.normalized(rawPreset ?? self.preset.rawValue) : .nativeDefault
+        self.preset = selected
         var rng = SplitMix64(seed: Self.baseSeed)
         sg_orbit_destroy(physics)
         physics=sg_orbit_create(Int32(n))
         precondition(physics != nil,"Chipmunk2D world allocation")
-        sg_orbit_configure(physics,OrbitalTuning.gravity(for:n),OrbitalTuning.softening(for:n),
-                           OrbitalTuning.repelRange(for:n),OrbitalTuning.repelStrength,OrbitalTuning.trapStrength(for:n))
-        particles = Self.makeParticles(count: n, world: physics, rng: &rng)
+        if let spec = selected.spec, n == 3 {
+            internalSubsteps = spec.internalSubsteps
+            sg_orbit_configure(physics, spec.gravity, spec.softening, spec.repelRange, spec.repelStrength, spec.containment)
+            particles = spec.states.enumerated().map { idx, s in
+                Particle(x: s.x, y: s.y, vx: s.vx, vy: s.vy,
+                         phase: Double(idx) * (2.0 * Double.pi / 3.0), encounter: 0)
+            }
+        } else {
+            internalSubsteps = 1
+            sg_orbit_configure(physics,OrbitalTuning.gravity(for:n),OrbitalTuning.softening(for:n),
+                               OrbitalTuning.repelRange(for:n),OrbitalTuning.repelStrength,OrbitalTuning.trapStrength(for:n))
+            particles = Self.makeParticles(count: n, world: physics, rng: &rng)
+        }
         for (index,p) in particles.enumerated() {
             sg_orbit_set_state(physics,Int32(index),SGOrbitState(x:p.x,y:p.y,vx:p.vx,vy:p.vy))
         }
@@ -202,6 +310,7 @@ final class OrbitalSystem {
     private var particles: [Particle] = []
     private var accumulator: Double = 0
     private var simTime: Double = 0
+    private var internalSubsteps: Int = 1
     private var physics: OpaquePointer?
 
     // MARK: Initial conditions
@@ -248,7 +357,10 @@ final class OrbitalSystem {
         guard n > 0 else { return }
         let limit = OrbitalTuning.centreLimit(for: n)
 
-        sg_orbit_step(physics,h)
+        let microStep = h / Double(max(1, internalSubsteps))
+        for _ in 0..<max(1, internalSubsteps) {
+            sg_orbit_step(physics, microStep)
+        }
         for i in 0..<n {
             let state=sg_orbit_get_state(physics,Int32(i))
             var vx=state.vx,vy=state.vy

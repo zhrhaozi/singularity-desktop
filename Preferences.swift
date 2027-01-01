@@ -24,6 +24,7 @@ enum SettingsSpec {
     static let travelSpeed = NumericSetting<Double>("travelSpeed", 5...180, 35)
     static let orbitSpeed = NumericSetting<Double>("orbitSpeed", 0.1...1.5, 0.65)
     static let bodyCount = NumericSetting<Int>("bodyCount", 1...3, 1)
+    static let orbitPreset = NumericSetting<Int>("orbitPreset", 0...5, 0)
     static let style = NumericSetting<Int>("style", 0...3, 0)
     static let kind = NumericSetting<Int>("kind", 0...3, 0)
 }

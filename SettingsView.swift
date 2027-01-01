@@ -306,6 +306,7 @@ struct SettingsView: View {
                 dial("电荷", $state.charge, SettingsSpec.charge, String(format: "%.2f", state.effectiveCharge))
             }
             if state.kind == 3 { note("这里显示有效电荷；自旋越强，可用电荷上限越低。") }
+            if state.kind > 0 { note("由真实 Kerr / Kerr–Newman 测地线 4D 查找表驱动：含 D 形阴影、ISCO 收缩与相对论多普勒增亮。") }
         }
     }
 
@@ -378,6 +379,16 @@ struct SettingsView: View {
                 }.pickerStyle(.segmented).labelsHidden().frame(width: 200)
             }
             if state.bodyCount > 1 {
+                if state.bodyCount == 3 {
+                    LabeledContent("三体轨道") {
+                        Picker("三体轨道", selection: $state.orbitPreset) {
+                            ForEach(ThreeBodyPreset.allCases, id: \.rawValue) { preset in
+                                Text(preset.title).tag(preset.rawValue)
+                            }
+                        }.labelsHidden().fixedSize()
+                    }
+                    note(ThreeBodyPreset.normalized(state.orbitPreset).summary)
+                }
                 dial("公转速度", $state.orbitSpeed, SettingsSpec.orbitSpeed, String(format: "%.2f×", state.orbitSpeed))
                 switchRow("系统漂移", $state.systemDrift)
                 Button("重置轨道") { appDelegate?.view?.resetOrbits() }.help("只重置天体的位置和速度，保留外观设置")
@@ -524,7 +535,7 @@ struct SettingsView: View {
     @ViewBuilder private var about: some View {
         section("奇点 · Singularity") {
             LabeledContent("版本", value: RunMode.version)
-            note("让一小片时空，停留在桌面。黑洞分型与多体碰撞是视觉近似，不用于科学计算。")
+            note("让一小片时空，停留在桌面。黑洞光路基于预计算 Kerr / Kerr–Newman 测地线查找表，多体碰撞为桌面动效处理。")
         }
         section("使用方法") {
             LabeledContent("移动桌宠", value: "拖动黑洞")

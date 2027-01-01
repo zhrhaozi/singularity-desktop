@@ -32,8 +32,8 @@ A native macOS black-hole desktop pet with live desktop lensing, draggable posit
 
 | 功能 | 配置 |
 | --- | --- |
-| 黑洞分型 | Schwarzschild、Kerr、Reissner–Nordström、Kerr–Newman |
-| 黑洞系统 | 单体、双体、三体；相互绕行、近掠、碰撞回弹、系统漂移 |
+| 黑洞分型 | Schwarzschild、Kerr、Reissner–Nordström、Kerr–Newman（由预计算 4D 测地线查找表驱动） |
+| 黑洞系统 | 单体、双体、三体；三体内置 6 组精选轨道（原生碰撞 / 十字星织 / 星莲玫瑰 / 双丝缠绕 / 星芒弹弓 / 经典 8 字） |
 | 多体光效 | 叠加背景透镜、旋转亮弧、不同盘面流向、近掠增亮和碰撞光环 |
 | 分型参数 | 质量尺度、自旋方向与强度、电荷；按分型显示 |
 | 吸积盘 | 炽金、冷蓝、星环、纯透镜 |
@@ -93,11 +93,11 @@ notify = ["/Applications/奇点.app/Contents/Resources/singularity-codex-state",
 
 ## 物理模型的范围
 
-Schwarzschild 模式沿用上游着色器的数值光线积分。Kerr 及带电分型是在该基础上实现的**视觉近似**，用局部坐标扭曲、偏移、尺寸变化及盘面参数表达不同外观，**不是精确求解 Kerr / Kerr–Newman 度规的光线追踪器**。
+四种黑洞分型（Schwarzschild、Kerr、Reissner–Nordström、Kerr–Newman）默认由离线预计算的 **4D 精确 Kerr–Newman 测地线查找表**（`Resources/kerr_newman_lut_96.bin.zlib`，`9 自旋 × 3 电荷 × 7 倾角 @ 96×96` 非线性网格，由逆半径 Mino-time 哈密顿方程以 `float64` 自适应 RK4 积分生成）驱动，包含真实自旋 D 形阴影偏移、ISCO 收缩、次级光子环、背景引力偏折与相对论多普勒光束增强；若查找表缺失则自动回退到内置的 64 步 Schwarzschild 光线积分。
 
 质量尺度是视觉倍率；自旋、电荷是无量纲控制量。Kerr–Newman 模式限制有效电荷，使 `a*² + q*² ≤ 0.98²`。它是桌面视觉应用，不应用于科学计算。
 
-多体运动使用 Chipmunk2D 7.0.3 的固定子步积分与碰撞处理，并添加软化引力、短程排斥、中心约束和硬边界。碰撞光环来自实际接触冲量，但**回弹是为了保持桌面动效的艺术处理，不是黑洞并合的物理模拟**。整体漂移是额外的显示位移，不影响相对动力学。没有实现引力波或相对论并合。
+多体运动使用 Chipmunk2D 7.0.3 的固定子步积分与碰撞处理。三体除默认反向碰撞模式外，还内置 5 组经 GPU 扫频搜索并在真实 Chipmunk2D 中通过 1 小时回归验证的轨道预设（纯引力「十字星织」「星莲玫瑰」「经典 8 字」，以及原生力场零撞墙的「双丝缠绕」「星芒弹弓」）。碰撞光环来自实际接触冲量，但**回弹是为了保持桌面动效的艺术处理，不是黑洞并合的物理模拟**。整体漂移是额外的显示位移，不影响相对动力学。没有实现引力波或相对论并合。
 
 多透镜采用固定身份层序的 2.5D 合成，不是多个黑洞共同度规的光线追踪，也不是完整三维遮挡求解。固定层序避免近掠时突然交换前后造成闪烁。本版未移植 Bruneton 查找表或 Metal 渲染器。
 
@@ -170,7 +170,8 @@ open dist/奇点.app
 - OpenGL 3.2：渲染上游 GLSL 的适配版本。OpenGL 已被 Apple 弃用，此版本仍使用它；长期迁移目标可考虑 Metal。
 - `Behavior.swift`：颜色解析、随机漫游和边界约束。
 - `RenderCache.swift`：混合精度光线几何缓存（背景附件 RGBA16F、两张交点附件 RGBA32F）、按参数失效与资源释放。
-- `OrbitalSystem.swift` / `PhysicsBridge.c`：固定 1/120 秒子步、最多 16 次补步、软化引力、碰撞和有限范围漂移。
+- `KerrLUT.swift`：`Resources/kerr_newman_lut_96.bin.zlib` 进程级共享解码与 OpenGL `GL_TEXTURE_2D_ARRAY`（`TEXTURE6..8`）上传，在 `blackhole.frag` 中完成亚像素 SDF 阴影与方位角圆周均值插值。
+- `OrbitalSystem.swift` / `PhysicsBridge.c`：固定 1/120 秒子步、最多 16 次补步、软化引力、碰撞、有限范围漂移及 6 组三体轨道预设（`经典 8 字` 额外启用双内部子步）。
 - `MultiLensRenderer.swift`：共享采集的多体叠加透镜、局部几何缓存与可复用场景纹理。
 - `CodexState.swift`：Codex 状态识别、本地状态桥接与动效状态机。
 - `scripts/test.sh`：颜色合法性、速度单位、负坐标屏幕及连续 16 万步边界检查，以及 Codex 六态解析、完成保持与去重、文件失效、断联回退、迟到响应、取消与 JSON 写入回归测试。测试使用独立文件夹、注入时钟与模拟探测器，不访问真实 Codex 或用户状态文件。

@@ -300,4 +300,31 @@ do {
            "huge speed is clamped and stays bounded")
 }
 
-print("PASS (\(checks) checks): OrbitalSystem 2/3-body motion, determinism, reset, dt0/invalid, speed, bounds")
+// MARK: Curated GPU-searched three-body presets
+
+for preset in ThreeBodyPreset.allCases where preset != .nativeDefault {
+    let a = OrbitalSystem(count: 3, preset: preset.rawValue)
+    let b = OrbitalSystem(count: 3, preset: preset.rawValue)
+    expect(a.preset == preset && a.bodies == b.bodies, "preset \(preset) initializes deterministically")
+    let limit = OrbitalTuning.centreLimit(for: 3)
+    var maxPhysR = 0.0
+    for _ in 0..<(30 * 600) {
+        a.advance(dt: 1.0 / 30)
+        expect(allFinite(a.bodies), "preset \(preset) stays finite")
+        let r = a.bodies.map { hypot($0.position.x - a.driftOffset.x, $0.position.y - a.driftOffset.y) }.max() ?? 0
+        maxPhysR = max(maxPhysR, r)
+    }
+    expect(maxPhysR <= limit + 1e-6, "preset \(preset) stays inside containment radius (\(maxPhysR))")
+    let presetCols = a.collisions
+    if [.crossLoom, .cosmicLotus, .silkBraid].contains(preset) {
+        expect(presetCols == 0, "silk/pure-gravity preset \(preset) has zero collisions over 10 min")
+    }
+    if preset == .starburstSlingshot {
+        expect(presetCols > 0, "starburstSlingshot preset produces rhythmic elastic collisions")
+    }
+    a.reset(count: 3, preset: preset.rawValue)
+    expect(a.bodies == b.bodies, "preset \(preset) reset reproduces exact start")
+    print(String(format: "preset %@: 10min maxR=%.4f collisions=%llu", preset.title, maxPhysR, presetCols))
+}
+
+print("PASS (\(checks) checks): OrbitalSystem 2/3-body motion, curated presets, determinism, reset, dt0/invalid, speed, bounds")

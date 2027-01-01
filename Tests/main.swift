@@ -18,13 +18,13 @@ do {
     expect(defaults.double(forKey: "lens") == 18 && defaults.double(forKey: "brightness") == 2.7, "debounce persists final values")
     expect(Set(defaults.persistentDomain(forName: suite)!.keys) == Set(["lens", "brightness"]), "only changed keys were persisted")
     defaults.set(true, forKey: "codexAuto")
-    for (key, val): (String, Any) in [("size", 0), ("brightness", Double.nan), ("speed", Double.infinity), ("tilt", "garbage"), ("lens", -1), ("charge", -1), ("roll", true), ("orbitSpeed", 3), ("style", -1), ("kind", 1.5), ("bodyCount", 300), ("colorHex", "invalid"), ("backgroundFPS", 7), ("x", Double.infinity)] {
+    for (key, val): (String, Any) in [("size", 0), ("brightness", Double.nan), ("speed", Double.infinity), ("tilt", "garbage"), ("lens", -1), ("charge", -1), ("roll", true), ("orbitSpeed", 3), ("style", -1), ("kind", 1.5), ("bodyCount", 300), ("orbitPreset", 99), ("colorHex", "invalid"), ("backgroundFPS", 7), ("x", Double.infinity)] {
         defaults.set(val, forKey: key)
     }
     let repaired = Model(defaults: defaults)
     expect(repaired.size == 440 && repaired.brightness == 2.2 && repaired.speed == 0.6 && repaired.tilt == 1.48 && repaired.lens == 13, "unsafe floats restore defaults")
     expect(repaired.roll == 0.18 && repaired.charge == 0.5 && repaired.orbitSpeed == 0.65, "reject booleans and invalid parameters in numeric fields")
-    expect(repaired.style == 0 && repaired.kind == 0 && repaired.bodyCount == 1 && repaired.backgroundFPS == 10, "invalid choices restore defaults")
+    expect(repaired.style == 0 && repaired.kind == 0 && repaired.bodyCount == 1 && repaired.orbitPreset == 0 && repaired.backgroundFPS == 10, "invalid choices restore defaults")
     expect(repaired.colorHex == "#FFAA55" && repaired.customRGB == .amber && repaired.codexMode == .file, "old auto-on is not desktop consent")
     expect(PreferenceReader(defaults: defaults).coordinate("x") == nil, "unsafe window position rejected")
     repaired.colorHex = "abc"; repaired.colorHex = "bad-color"

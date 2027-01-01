@@ -27,6 +27,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 let work = DispatchWorkItem { [weak self] in self?.resizePet() }
                 self.pendingResize = work
                 DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(120), execute: work)
+            case .orbitPreset:
+                if model.bodyCount == 3 { self.view?.resetOrbits() }
             case .drift: self.view?.orbits?.driftEnabled = model.systemDrift
             case .position: self.savePosition()
             case .cadence: self.checkScreen()
@@ -231,6 +233,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         item("暂停流动", #selector(togglePause)).state = model.paused ? .on : .off
         choices(
             "黑洞系统", PetChoices.systems, first: 1, selected: model.bodyCount, action: #selector(selectSystem(_:)))
+        if model.bodyCount == 3 {
+            choices(
+                "三体轨道", ThreeBodyPreset.allCases.map(\.title), first: 0, selected: model.orbitPreset,
+                action: #selector(selectOrbitPreset(_:)))
+        }
         choices("吸积盘风格", PetChoices.styles, first: 0, selected: model.style, action: #selector(selectStyle(_:)))
         item("移回屏幕中央", #selector(centerPet))
         menu.addItem(.separator())
@@ -239,6 +246,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
     @objc private func togglePause() { model.paused.toggle() }
     @objc private func selectSystem(_ item: NSMenuItem) { model.bodyCount = item.tag }
+    @objc private func selectOrbitPreset(_ item: NSMenuItem) { model.orbitPreset = item.tag }
     @objc private func selectStyle(_ item: NSMenuItem) { model.style = item.tag }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         showSettings()

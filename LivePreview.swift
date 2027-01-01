@@ -9,6 +9,7 @@ final class PreviewRenderer {
     private var framebuffer: GLuint = 0, color: GLuint = 0
     private let side: GLsizei = 240
     private var count = 0
+    private var preset = 0
 
     init?(state: Model) {
         let previous = NSOpenGLContext.current
@@ -38,8 +39,9 @@ final class PreviewRenderer {
         let previous = NSOpenGLContext.current
         defer { if let previous { previous.makeCurrentContext() } else { NSOpenGLContext.clearCurrentContext() } }
         renderer.openGLContext?.makeCurrentContext()
-        if count != state.bodyCount {
+        if count != state.bodyCount || (state.bodyCount == 3 && preset != state.orbitPreset) {
             count = state.bodyCount
+            preset = state.orbitPreset
             renderer.resetOrbits()
         }
         renderer.orbits?.driftEnabled = state.systemDrift

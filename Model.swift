@@ -3,7 +3,7 @@ import Foundation
 
 /// Publishes values after a validated load. UI/renderer side effects belong to the coordinator.
 final class Model: ObservableObject, CodexStateModel {
-    enum Change { case redraw, size, bodyCount, drift, position, cadence, codexMode }
+    enum Change { case redraw, size, bodyCount, orbitPreset, drift, position, cadence, codexMode }
     let changes = PassthroughSubject<Change, Never>()
     private let defaults: UserDefaults?
     private var pending: [String: Any] = [:]
@@ -14,6 +14,9 @@ final class Model: ObservableObject, CodexStateModel {
     }
     @Published var bodyCount = SettingsSpec.bodyCount.initial {
         didSet { changed("bodyCount", bodyCount, from: oldValue, .bodyCount) }
+    }
+    @Published var orbitPreset = SettingsSpec.orbitPreset.initial {
+        didSet { changed("orbitPreset", orbitPreset, from: oldValue, .orbitPreset) }
     }
     @Published var orbitSpeed = SettingsSpec.orbitSpeed.initial {
         didSet { changed("orbitSpeed", orbitSpeed, from: oldValue, .redraw) }
@@ -112,6 +115,7 @@ final class Model: ObservableObject, CodexStateModel {
         needsOnboarding = defaults != nil && !reader.flag("onboarded")
         size = reader.value(SettingsSpec.size)
         bodyCount = reader.value(SettingsSpec.bodyCount)
+        orbitPreset = reader.value(SettingsSpec.orbitPreset)
         orbitSpeed = reader.value(SettingsSpec.orbitSpeed)
         lens = reader.value(SettingsSpec.lens)
         speed = reader.value(SettingsSpec.speed)
@@ -166,6 +170,7 @@ final class Model: ObservableObject, CodexStateModel {
     func reset() {
         size = SettingsSpec.size.initial
         bodyCount = SettingsSpec.bodyCount.initial
+        orbitPreset = SettingsSpec.orbitPreset.initial
         orbitSpeed = SettingsSpec.orbitSpeed.initial
         lens = SettingsSpec.lens.initial
         speed = SettingsSpec.speed.initial
@@ -193,7 +198,8 @@ final class Model: ObservableObject, CodexStateModel {
         pending.removeAll()
         for key in [
             "size", "lens", "speed", "brightness", "tilt", "roll", "spin", "charge", "mass", "travelSpeed",
-            "orbitSpeed", "bodyCount", "kind", "style", "systemDrift", "wander", "customColor", "colorHex",
+            "orbitSpeed", "bodyCount", "orbitPreset", "kind", "style", "systemDrift", "wander", "customColor",
+            "colorHex",
             "backgroundFPS", "codexAuto", "codexLinkMode",
         ] { defaults?.removeObject(forKey: key) }
     }

@@ -67,11 +67,13 @@ final class PetView: NSOpenGLView {
     private(set) var copiedFrames = 0
     private(set) var drawnFrames = 0
     private(set) var geometryCache: LensGeometryCache?
+    private var kerrLUT: KerrLUTTexture?
+    var kerrLutAvailable: Bool { kerrLUT?.available == true }
     let multiLens = MultiLensRenderer()
     private(set) var orbits: OrbitalSystem?
     var orbitalBodies: [OrbitalBody] { orbits?.bodies ?? [] }
     func resetOrbits() {
-        orbits = model.bodyCount > 1 ? OrbitalSystem(count: model.bodyCount) : nil
+        orbits = model.bodyCount > 1 ? OrbitalSystem(count: model.bodyCount, preset: model.orbitPreset) : nil
         orbits?.driftEnabled = model.systemDrift
         if program != 0 {
             openGLContext?.makeCurrentContext()
@@ -154,6 +156,9 @@ final class PetView: NSOpenGLView {
         glGenVertexArrays(1, &vao)
         glBindVertexArray(vao)
         cacheUniformLocations()
+        if let lutData = KerrLUTData.shared {
+            kerrLUT = KerrLUTTexture(data: lutData)
+        }
         if !preview, let context = openGLContext?.cglContextObj, let format = pixelFormat?.cglPixelFormatObj {
             let result = CVOpenGLTextureCacheCreate(kCFAllocatorDefault, nil, context, format, nil, &desktopCache)
             if result != kCVReturnSuccess { log("DESKTOP_CACHE_UNAVAILABLE code=\(result)") }
@@ -190,6 +195,8 @@ final class PetView: NSOpenGLView {
         geometryCache?.release()
         if let id = geometryCache?.program, id != 0 { glDeleteProgram(id) }
         geometryCache = nil
+        kerrLUT?.release()
+        kerrLUT = nil
         multiLens.dispose()
         if program != 0 {
             glDeleteProgram(program)
@@ -260,6 +267,33 @@ final class PetView: NSOpenGLView {
         glUseProgram(program)
         for (i, name) in ["geometryMap", "crossingMap0", "crossingMap1"].enumerated() {
             set1i(glGetUniformLocation(program, name), GLint(i + 2))
+        }
+    }
+    private func uploadKerrUniforms(
+        program p: GLuint, spin: Float, charge: Float, inclination: Float, style: Int
+    ) {
+        if let lut = kerrLUT, lut.available {
+            lut.bind()
+            let effIncl: Float = style == 2 ? 0.45 : inclination
+            let params = lut.data.lookup(absSpin: abs(spin), charge: charge, inclination: effIncl)
+            set1i(glGetUniformLocation(p, "kerrLutBg"), 6)
+            set1i(glGetUniformLocation(p, "kerrLutC0"), 7)
+            set1i(glGetUniformLocation(p, "kerrLutC1"), 8)
+            set1i(glGetUniformLocation(p, "kerrLutEnabled"), 1)
+            set1i(glGetUniformLocation(p, "kerrLutRes"), GLint(lut.data.resolution))
+            let dimsLoc = glGetUniformLocation(p, "kerrLutDims")
+            if dimsLoc >= 0 {
+                glUniform3i(dimsLoc, GLint(lut.data.nSpin), GLint(lut.data.nCharge), GLint(lut.data.nIncl))
+            }
+            let s0Loc = glGetUniformLocation(p, "kerrSlice0")
+            if s0Loc >= 0 { glUniform3i(s0Loc, params.ia0, params.iq0, params.ii0) }
+            let s1Loc = glGetUniformLocation(p, "kerrSlice1")
+            if s1Loc >= 0 { glUniform3i(s1Loc, params.ia1, params.iq1, params.ii1) }
+            set3f(glGetUniformLocation(p, "kerrSliceW"), params.wa, params.wq, params.wi)
+            set1f(glGetUniformLocation(p, "kerrIscoRs"), params.iscoRs)
+        } else {
+            set1i(glGetUniformLocation(p, "kerrLutEnabled"), 0)
+            set1f(glGetUniformLocation(p, "kerrIscoRs"), 3.0)
         }
     }
     @inline(__always) private func set1f(_ location: GLint, _ value: Float) {
@@ -460,10 +494,12 @@ final class PetView: NSOpenGLView {
         let roll = Float(model.roll) + (bodyPass.map { Float($0.index) * 0.54 - 0.22 } ?? 0)
         let inclination = Float(model.tilt)
         let mass = Float(model.mass) * (bodyPass.map { $0.index == 1 ? Float(0.87) : Float(1) } ?? 1)
+        let spinVal = Float(model.hasSpin ? model.spin : 0)
+        let chargeVal = Float(model.effectiveCharge)
         let values: [(String, Float)] = [
             ("LENS_DEPTH", Float(model.lens)), ("inclination", inclination),
-            ("rollAngle", roll), ("spin", Float(model.hasSpin ? model.spin : 0)),
-            ("charge", Float(model.effectiveCharge)), ("massScale", mass),
+            ("rollAngle", roll), ("spin", spinVal),
+            ("charge", chargeVal), ("massScale", mass),
         ]
         let cache = bodyPass?.geometry ?? geometryCache
         glDisable(GLenum(GL_BLEND))
@@ -475,6 +511,8 @@ final class PetView: NSOpenGLView {
                 self.set2f(glGetUniformLocation(p, "iResolution"), Float(width), Float(height))
                 self.set2f(glGetUniformLocation(p, "viewportOrigin"), 0, 0)
                 self.set1i(glGetUniformLocation(p, "style"), GLint(model.style))
+                self.uploadKerrUniforms(
+                    program: p, spin: spinVal, charge: chargeVal, inclination: inclination, style: model.style)
             } ?? false)
         cache?.bind()
         if let pass = bodyPass {
@@ -516,9 +554,11 @@ final class PetView: NSOpenGLView {
         set1f(uniforms.inclination, inclination)
         set1f(uniforms.rollAngle, roll)
         set1f(uniforms.brightness, Float(model.brightness))
-        set1f(uniforms.spin, Float(model.hasSpin ? model.spin : 0))
-        set1f(uniforms.charge, Float(model.effectiveCharge))
+        set1f(uniforms.spin, spinVal)
+        set1f(uniforms.charge, chargeVal)
         set1f(uniforms.massScale, mass)
+        uploadKerrUniforms(
+            program: program, spin: spinVal, charge: chargeVal, inclination: inclination, style: model.style)
         set1f(uniforms.codexEnergy, model.codexState.energy)
         set1f(uniforms.codexTrail, model.codexState.trail)
         set1f(uniforms.codexParticles, model.codexState.particleDensity)

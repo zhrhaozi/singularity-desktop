@@ -21,6 +21,16 @@ uniform int codexState;
 uniform float codexEnergy, codexTrail, codexParticles, codexPulse;
 uniform float diskPhase, dustPhase;
 uniform float codexEnergySmooth, codexTrailSmooth, codexParticlesSmooth;
+uniform sampler2DArray kerrLutBg;
+uniform sampler2DArray kerrLutC0;
+uniform sampler2DArray kerrLutC1;
+uniform int kerrLutEnabled;
+uniform int kerrLutRes;
+uniform ivec3 kerrLutDims;
+uniform ivec3 kerrSlice0;
+uniform ivec3 kerrSlice1;
+uniform vec3 kerrSliceW;
+uniform float kerrIscoRs;
 #ifdef GEOMETRY_PASS
 out vec4 geometryBackground;
 out vec4 geometryCrossing0;
@@ -208,6 +218,198 @@ void shadeCrossing(vec3 crossing, DiskLook L, float rin, float rout, float dil,
     trans *= 1.0 - clamp(L.opac * density, 0.0, 1.0);
 }
 
+// ------------------------------------------------ Kerr-Newman 4D LUT sampling --
+const float KERR_RMAX_RS = 11.0;
+
+vec2 kerrWarpInv(vec2 xRs) {
+    vec2 y = clamp(xRs / KERR_RMAX_RS, vec2(-1.0), vec2(1.0));
+    vec2 t = sign(y) * pow(abs(y), vec2(1.0 / 3.0));
+    for (int i = 0; i < 6; i++) {
+        vec2 f = 0.32 * t + 0.68 * t * t * t - y;
+        vec2 df = vec2(0.32) + 2.04 * t * t;
+        t -= f / df;
+    }
+    return clamp(t, vec2(-1.0), vec2(1.0));
+}
+
+void sampleKerrLayer(
+    int layer, ivec2 p0, ivec2 p1, vec2 f,
+    out vec4 bgOut, out float towardOut, out float sdfOut,
+    out vec4 c0Out, out float hit0W,
+    out vec4 c1Out, out float hit1W
+) {
+    float w00 = (1.0 - f.x) * (1.0 - f.y);
+    float w10 = f.x * (1.0 - f.y);
+    float w01 = (1.0 - f.x) * f.y;
+    float w11 = f.x * f.y;
+
+    vec4 b00 = texelFetch(kerrLutBg, ivec3(p0.x, p0.y, layer), 0);
+    vec4 b10 = texelFetch(kerrLutBg, ivec3(p1.x, p0.y, layer), 0);
+    vec4 b01 = texelFetch(kerrLutBg, ivec3(p0.x, p1.y, layer), 0);
+    vec4 b11 = texelFetch(kerrLutBg, ivec3(p1.x, p1.y, layer), 0);
+
+    vec4 k00 = texelFetch(kerrLutC0, ivec3(p0.x, p0.y, layer), 0);
+    vec4 k10 = texelFetch(kerrLutC0, ivec3(p1.x, p0.y, layer), 0);
+    vec4 k01 = texelFetch(kerrLutC0, ivec3(p0.x, p1.y, layer), 0);
+    vec4 k11 = texelFetch(kerrLutC0, ivec3(p1.x, p1.y, layer), 0);
+
+    vec4 m00 = texelFetch(kerrLutC1, ivec3(p0.x, p0.y, layer), 0);
+    vec4 m10 = texelFetch(kerrLutC1, ivec3(p1.x, p0.y, layer), 0);
+    vec4 m01 = texelFetch(kerrLutC1, ivec3(p0.x, p1.y, layer), 0);
+    vec4 m11 = texelFetch(kerrLutC1, ivec3(p1.x, p1.y, layer), 0);
+
+    sdfOut = w00 * k00.w + w10 * k10.w + w01 * k01.w + w11 * k11.w;
+
+    // Average background exit ray strictly over escaped corners to avoid shadow bleed.
+    float e00 = k00.w >= 0.0 ? w00 : 0.0;
+    float e10 = k10.w >= 0.0 ? w10 : 0.0;
+    float e01 = k01.w >= 0.0 ? w01 : 0.0;
+    float e11 = k11.w >= 0.0 ? w11 : 0.0;
+    float eSum = e00 + e10 + e01 + e11;
+    if (eSum > 1e-5) {
+        bgOut = (b00 * e00 + b10 * e10 + b01 * e01 + b11 * e11) / eSum;
+        towardOut = (m00.w * e00 + m10.w * e10 + m01.w * e01 + m11.w * e11) / eSum;
+    } else {
+        bgOut = vec4(0.0);
+        towardOut = 0.0;
+    }
+
+    // Valid-corner bilinear blend for primary disk crossing with circular mean on azimuth.
+    // Corners that miss outside the shadow (rc == 0 && sdf >= 0) represent outer-disk misses
+    // (rc >= 10.5 > rout), so blending rc toward 10.5 keeps the outer wing silhouette silky smooth.
+    float h00 = k00.x > 0.0 ? w00 : 0.0;
+    float h10 = k10.x > 0.0 ? w10 : 0.0;
+    float h01 = k01.x > 0.0 ? w01 : 0.0;
+    float h11 = k11.x > 0.0 ? w11 : 0.0;
+    hit0W = h00 + h10 + h01 + h11;
+    if (hit0W > 1e-5) {
+        float rcHit = (k00.x * h00 + k10.x * h10 + k01.x * h01 + k11.x * h11) / hit0W;
+        float g  = (k00.z * h00 + k10.z * h10 + k01.z * h01 + k11.z * h11) / hit0W;
+        float a00 = k00.y * 6.2831853, a10 = k10.y * 6.2831853;
+        float a01 = k01.y * 6.2831853, a11 = k11.y * 6.2831853;
+        float cs = (cos(a00) * h00 + cos(a10) * h10 + cos(a01) * h01 + cos(a11) * h11) / hit0W;
+        float sn = (sin(a00) * h00 + sin(a10) * h10 + sin(a01) * h01 + sin(a11) * h11) / hit0W;
+        float outMiss = (k00.x <= 0.0 && k00.w >= 0.0 ? w00 : 0.0)
+                      + (k10.x <= 0.0 && k10.w >= 0.0 ? w10 : 0.0)
+                      + (k01.x <= 0.0 && k01.w >= 0.0 ? w01 : 0.0)
+                      + (k11.x <= 0.0 && k11.w >= 0.0 ? w11 : 0.0);
+        float rc = (rcHit * hit0W + 10.5 * outMiss) / max(hit0W + outMiss, 1e-5);
+        c0Out = vec4(rc, cs, sn, g);
+    } else {
+        c0Out = vec4(0.0);
+    }
+
+    // Valid-corner bilinear blend for secondary photon-ring crossing.
+    float s00 = m00.x > 0.0 ? w00 : 0.0;
+    float s10 = m10.x > 0.0 ? w10 : 0.0;
+    float s01 = m01.x > 0.0 ? w01 : 0.0;
+    float s11 = m11.x > 0.0 ? w11 : 0.0;
+    hit1W = s00 + s10 + s01 + s11;
+    if (hit1W > 1e-5) {
+        float rcHit = (m00.x * s00 + m10.x * s10 + m01.x * s01 + m11.x * s11) / hit1W;
+        float g  = (m00.z * s00 + m10.z * s10 + m01.z * s01 + m11.z * s11) / hit1W;
+        float a00 = m00.y * 6.2831853, a10 = m10.y * 6.2831853;
+        float a01 = m01.y * 6.2831853, a11 = m11.y * 6.2831853;
+        float cs = (cos(a00) * s00 + cos(a10) * s10 + cos(a01) * s01 + cos(a11) * s11) / hit1W;
+        float sn = (sin(a00) * s00 + sin(a10) * s10 + sin(a01) * s01 + sin(a11) * s11) / hit1W;
+        float outMiss = (m00.x <= 0.0 && k00.w >= 0.0 ? w00 : 0.0)
+                      + (m10.x <= 0.0 && k10.w >= 0.0 ? w10 : 0.0)
+                      + (m01.x <= 0.0 && k01.w >= 0.0 ? w01 : 0.0)
+                      + (m11.x <= 0.0 && k11.w >= 0.0 ? w11 : 0.0);
+        float rc = (rcHit * hit1W + 10.5 * outMiss) / max(hit1W + outMiss, 1e-5);
+        c1Out = vec4(rc, cs, sn, g);
+    } else {
+        c1Out = vec4(0.0);
+    }
+}
+
+void evalKerrLUT(
+    vec2 pr, float spinVal,
+    out bool capturedOut, out vec4 bgOut, out float towardOut,
+    out vec3 cross0Out, out vec3 cross1Out
+) {
+    float mirror = spinVal < 0.0 ? -1.0 : 1.0;
+    vec2 qRs = vec2(pr.x * mirror, pr.y);
+    vec2 t = kerrWarpInv(qRs);
+    float fres = float(kerrLutRes);
+    vec2 uv = clamp((t * 0.5 + 0.5) * fres - 0.5, vec2(0.0), vec2(fres - 1.0001));
+    ivec2 p0 = ivec2(floor(uv));
+    ivec2 p1 = min(p0 + ivec2(1), ivec2(kerrLutRes - 1));
+    vec2 f = uv - vec2(p0);
+
+    int iaArr[2] = int[2](kerrSlice0.x, kerrSlice1.x);
+    int iqArr[2] = int[2](kerrSlice0.y, kerrSlice1.y);
+    int iiArr[2] = int[2](kerrSlice0.z, kerrSlice1.z);
+    float waArr[2] = float[2](1.0 - kerrSliceW.x, kerrSliceW.x);
+    float wqArr[2] = float[2](1.0 - kerrSliceW.y, kerrSliceW.y);
+    float wiArr[2] = float[2](1.0 - kerrSliceW.z, kerrSliceW.z);
+
+    vec4 bgAcc = vec4(0.0);
+    float twAcc = 0.0;
+    float escWAcc = 0.0;
+    float sdfAcc = 0.0;
+    vec4 c0Acc = vec4(0.0);
+    float h0WAcc = 0.0;
+    vec4 c1Acc = vec4(0.0);
+    float h1WAcc = 0.0;
+
+    for (int a = 0; a < 2; a++) {
+        if (waArr[a] < 1e-4) continue;
+        for (int q = 0; q < 2; q++) {
+            if (wqArr[q] < 1e-4) continue;
+            for (int ii = 0; ii < 2; ii++) {
+                if (wiArr[ii] < 1e-4) continue;
+                float w = waArr[a] * wqArr[q] * wiArr[ii];
+                int layer = (iaArr[a] * kerrLutDims.y + iqArr[q]) * kerrLutDims.z + iiArr[ii];
+                vec4 lBg, lC0, lC1;
+                float lTw, lSdf, lH0, lH1;
+                sampleKerrLayer(layer, p0, p1, f, lBg, lTw, lSdf, lC0, lH0, lC1, lH1);
+                sdfAcc += w * lSdf;
+                if (lSdf >= -0.5) {
+                    bgAcc += w * lBg;
+                    twAcc += w * lTw;
+                    escWAcc += w;
+                }
+                if (lH0 > 1e-4) {
+                    c0Acc += (w * lH0) * lC0;
+                    h0WAcc += w * lH0;
+                }
+                if (lH1 > 1e-4) {
+                    c1Acc += (w * lH1) * lC1;
+                    h1WAcc += w * lH1;
+                }
+            }
+        }
+    }
+
+    capturedOut = sdfAcc < 0.0;
+    if (!capturedOut && escWAcc > 1e-5) {
+        bgOut = bgAcc / escWAcc;
+        towardOut = clamp(twAcc / escWAcc, 0.0, 1.0);
+    } else {
+        bgOut = vec4(0.0);
+        towardOut = 0.0;
+    }
+    bgOut.x *= mirror;
+    bgOut.z *= mirror;
+
+    cross0Out = vec3(0.0);
+    if (h0WAcc > 0.35) {
+        vec4 c0 = c0Acc / h0WAcc;
+        float turns = fract(atan(c0.z, c0.y) / 6.2831853);
+        if (mirror < 0.0) turns = fract(1.0 - turns);
+        cross0Out = vec3(c0.x, turns, mix(1.0, c0.w, 0.85));
+    }
+
+    cross1Out = vec3(0.0);
+    if (h1WAcc > 0.35) {
+        vec4 c1 = c1Acc / h1WAcc;
+        float turns = fract(atan(c1.z, c1.y) / 6.2831853);
+        if (mirror < 0.0) turns = fract(1.0 - turns);
+        cross1Out = vec3(c1.x, turns, mix(1.0, c1.w, 0.85));
+    }
+}
+
 void mainImage(out vec4 fragColor, in vec2 fragCoord) {
  vec2 uv = fragCoord / iResolution;
  float aspect = iResolution.x / iResolution.y;
@@ -222,9 +424,12 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
  if(style == 3) { L.gain = 0.0; L.opac = 0.0; }
  L.dopp = clamp(L.dopp + abs(spin)*0.35, 0.0, 1.0);
  L.speed *= spin < 0.0 ? -1.0 : 1.0;
- float rin = max(L.inner - abs(spin)*0.18 + charge*charge*0.6, 1.6), rout = max(L.outer, rin + 0.5);
+ float rin = kerrLutEnabled == 1
+     ? (style == 2 ? max(kerrIscoRs * 0.92, 1.25) : max(kerrIscoRs * 0.85, 0.72))
+     : max(L.inner - abs(spin)*0.18 + charge*charge*0.6, 1.6);
+ float rout = max(L.outer, rin + 0.5);
  vec2 center = vec2(0.5);
- float rh = 0.085 * massScale * (1.0 - 0.16 * charge * charge);
+ float rh = 0.085 * massScale * (kerrLutEnabled == 1 ? 1.0 : (1.0 - 0.16 * charge * charge));
  float dil = 0.6;
  float shield = 1.0;
     // aspect-corrected frame centered on the hole (y in units of screen height)
@@ -235,12 +440,17 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     // and we want it rh screen units wide, so 1 screen unit = W Schwarzschild
     // radii. pr is the pixel in world units, y-up, with the system roll applied.
     float W  = B_CRIT / max(rh, 1e-4);
-    // Artistic rotating/charged family approximation, not Kerr geodesic integration.
-    // Localized forward/inverse screen warp keeps far-field texture mapping continuous.
-    float frameDrag = spin * 0.65 * exp(-dot(p,p)/(rh*rh*12.0));
-    vec2 warpedP = rot(p, frameDrag);
-    warpedP.x += spin * rh * 0.28 * exp(-dot(p,p)/(rh*rh*10.0));
-    vec2 pr = rot(vec2(warpedP.x, -warpedP.y), L.roll) * W;
+    float frameDrag = 0.0;
+    vec2 pr;
+    if (kerrLutEnabled == 1) {
+        pr = rot(vec2(p.x, -p.y), L.roll) * W;
+    } else {
+        // Fallback artistic warp when the Kerr-Newman LUT resource is unavailable.
+        frameDrag = spin * 0.65 * exp(-dot(p,p)/(rh*rh*12.0));
+        vec2 warpedP = rot(p, frameDrag);
+        warpedP.x += spin * rh * 0.28 * exp(-dot(p,p)/(rh*rh*10.0));
+        pr = rot(vec2(warpedP.x, -warpedP.y), L.roll) * W;
+    }
     float b  = length(pr);              // the ray's impact parameter, in r_s
 
     // distance-window: real lensing falls off as 1/b and would shimmer text
@@ -300,10 +510,60 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
         shadeCrossing(second.xyz, L, rin, rout, dil, emitc, trans);
     } else {
 #endif
-    // ====================== near field: trace the geodesic ==================
-    // Parallel rays from a distant camera at +z. The hole is at the origin,
-    // r_s = 1. Integrate  x'' = -(3/2) h² x / r⁵  (exact Schwarzschild photon
-    // bending; h = |x×v| is conserved, so it's computed once).
+    // ====================== near field: Kerr-Newman LUT or Schwarzschild geodesic ==================
+    if (kerrLutEnabled == 1) {
+        vec4 kBg;
+        float kToward;
+        vec3 kCross0, kCross1;
+        evalKerrLUT(pr, spin, captured, kBg, kToward, kCross0, kCross1);
+        if (kCross0.x > rin && kCross0.x < rout) {
+#ifdef GEOMETRY_PASS
+            geometryCrossing0 = vec4(kCross0, 0.0);
+            crossingCount = 1;
+#else
+            shadeCrossing(kCross0, L, rin, rout, dil, emitc, trans);
+#endif
+        }
+        if (kCross1.x > rin && kCross1.x < rout) {
+#ifdef GEOMETRY_PASS
+            if (crossingCount == 0) {
+                geometryCrossing0 = vec4(kCross1, 0.0);
+                crossingCount = 1;
+            } else {
+                geometryCrossing1 = vec4(kCross1, 0.0);
+                crossingCount = 2;
+            }
+#else
+            shadeCrossing(kCross1, L, rin, rout, dil, emitc, trans);
+#endif
+        }
+#ifdef GEOMETRY_PASS
+        geometryBackground.w = captured ? 1.0 : 0.0;
+#endif
+        if (!captured) {
+            vec2 dxy = kBg.zw;
+            float dz = -sqrt(max(1.0 - dot(dxy, dxy), 0.0025));
+#ifndef GEOMETRY_PASS
+            bg += stars(normalize(vec3(dxy, dz))) * L.star * window * shield;
+#endif
+            if (kToward > 0.001) {
+                vec2 hp = pr + kBg.xy + dxy * (-LENS_DEPTH / dz);
+                vec2 q = rot(hp, -L.roll) / W;
+                vec2 sp = vec2(q.x, -q.y);
+                sp += visibleLensOffset(p, rh, LENS_DEPTH, style == 3 ? 1.25 : 0.72) * window;
+                vec2 suv = mirrorUV(center + (p + (sp - p) * window * shield) / vec2(aspect, 1.0));
+#ifdef GEOMETRY_PASS
+                vec2 coarse = floor(suv * 1024.0) / 1024.0;
+                geometryBackground.xyz = vec3(coarse, kToward);
+                geometryCrossing0.w = suv.x - coarse.x;
+                geometryCrossing1.w = suv.y - coarse.y;
+#else
+                bg += desktopSample(suv).rgb * kToward;
+#endif
+            }
+        }
+    } else {
+    // Fallback Schwarzschild ray tracer when LUT is unavailable.
     vec3  x  = vec3(pr, Z0);
     vec3  v  = vec3(0.0, 0.0, -1.0);
     float h2 = dot(pr, pr);
@@ -413,6 +673,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
             bg += desktopSample(suv).rgb * toward;
 #endif
         }
+    }
     }
 #ifndef GEOMETRY_PASS
     }

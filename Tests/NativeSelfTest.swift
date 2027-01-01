@@ -961,6 +961,19 @@ enum NativeSelfTest {
         model.paused=false;view.advanceAnimation(dt:0.1)
         require(pixels(280) != paused,"resume moves")
         log("RENDER_TEST_PASS \(cases) state/style/scale frames shadow transparency movement pause-resume")
+        require(view.kerrLutAvailable, "Kerr-Newman 4D geodesic LUT loaded on GPU")
+        if ProcessInfo.processInfo.environment["SINGULARITY_QA_OUTPUT"] != nil {
+            let saved = (model.kind, model.spin, model.charge, model.tilt, model.roll, model.style, model.mass)
+            model.style = 0; model.mass = 1.0; model.tilt = 1.46; model.roll = 0.08
+            model.kind = 0; model.spin = 0.0; model.charge = 0.0
+            savePNG(pixels(560), size: 560, name: "kerr-lut-schwarzschild")
+            model.kind = 1; model.spin = 0.95; model.charge = 0.0
+            savePNG(pixels(560), size: 560, name: "kerr-lut-kerr-095")
+            model.kind = 3; model.spin = 0.70; model.charge = 0.68
+            savePNG(pixels(560), size: 560, name: "kerr-lut-kn-070-068")
+            (model.kind, model.spin, model.charge, model.tilt, model.roll, model.style, model.mass) = saved
+        }
+        log("KERR_LUT_TEST_PASS 4D geodesic LUT active on GPU")
         require(view.geometryCache?.available==true,"geometry cache active")
         view.geometryCache?.bind()
         for (index, expected) in [GL_RGBA16F, GL_RGBA32F, GL_RGBA32F].enumerated() {

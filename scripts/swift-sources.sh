@@ -7,6 +7,7 @@ APP_SOURCES=(
     Capture.swift
     GlobalShortcuts.swift
     GLProgram.swift
+    KerrLUT.swift
     PetView.swift
     LivePreview.swift
     SettingsView.swift
